@@ -195,6 +195,24 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
 
     llama_build_and_test(test-llama-archs.cpp)
     llama_build_and_test(test-deepseek4-kv-contract.cpp)
+    # Picks up a converter-produced V4 GGUF via OLLAMA_V4_SYNTH_GGUF_PATH
+    # and exercises load + init (closes Gap 1 + Gap 2 from
+    # docs/v4-inference-pr-review.md). Skips silently if env var unset.
+    llama_build_and_test(test-deepseek4-load-and-init.cpp)
+
+    # Synthetic V4 GGUF fixture generator + end-to-end llama-imatrix smoke.
+    # Catches the chain of V4 inference bugs documented in
+    # docs/v4-inference-pr-review.md (Gap 4): KV-name mismatches, indexer
+    # head_count default, F32+F16 add in the build graph, inp_tokens-null,
+    # tid2eid I64 type. Wall-time ~20-30s on a CPU-only runner.
+    llama_build(gen-deepseek4-imatrix-fixture.cpp)
+    if (NOT WIN32)
+        add_test(
+            NAME test-deepseek4-imatrix
+            COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test-deepseek4-imatrix.sh ${CMAKE_BINARY_DIR}
+            WORKING_DIRECTORY ${CMAKE_RUNTIME_OUTPUT_DIRECTORY})
+        set_property(TEST test-deepseek4-imatrix PROPERTY LABELS "main")
+    endif()
 endif()
 
 llama_build_and_test(test-chat-peg-parser.cpp peg-parser/simple-tokenize.cpp)
