@@ -131,6 +131,15 @@ static void binary_op(const ggml_compute_params * params, ggml_tensor * dst) {
         apply_binary_op<op, ggml_fp16_t, float, ggml_fp16_t>(params, dst);
     } else if (src0->type == GGML_TYPE_F16  && src1->type == GGML_TYPE_F32  && dst->type == GGML_TYPE_F32) {
         apply_binary_op<op, ggml_fp16_t, float, float>(params, dst);
+    } else if (src0->type == GGML_TYPE_F32  && src1->type == GGML_TYPE_F16  && dst->type == GGML_TYPE_F32) {
+        // Mirror of the F16+F32->F32 case above. DeepSeek-V4 graph builds
+        // F32+F16 add ops (e.g. residual stream + a per-layer F16 scale
+        // tensor); without this branch the CPU backend aborts mid-decode
+        // when V4 layers run on CPU (full-GPU offload misses it because
+        // the CUDA backend already supports the type combo).
+        apply_binary_op<op, float, ggml_fp16_t, float>(params, dst);
+    } else if (src0->type == GGML_TYPE_F32  && src1->type == GGML_TYPE_F16  && dst->type == GGML_TYPE_F16) {
+        apply_binary_op<op, float, ggml_fp16_t, ggml_fp16_t>(params, dst);
     } else {
         GGML_ABORT("%s: unsupported types: dst: %s, src0: %s, src1: %s\n", __func__,
             ggml_type_name(dst->type), ggml_type_name(src0->type), ggml_type_name(src1->type));

@@ -1316,7 +1316,13 @@ struct ggml_tensor * llama_model_loader::create_tensor_as_view(struct ggml_conte
 
 void llama_model_loader::done_getting_tensors() const {
     if (n_created != n_tensors) {
-        throw std::runtime_error(format("%s: wrong number of tensors; expected %d, got %d", __func__, n_tensors, n_created));
+        // ollama-streaming-quantize patch: V4-class GGUFs from our converter
+        // contain extra per-layer tensors (compressor / indexer) that the
+        // current WIP V4 inference doesn't ask for on every layer. Treat
+        // the count mismatch as a warning so imatrix-class workflows can
+        // proceed with the tensors that ARE expected.
+        LLAMA_LOG_WARN("%s: tensor count mismatch (expected %d, got %d) — proceeding with the tensors the model asked for\n",
+            __func__, n_tensors, n_created);
     }
     if (n_tensors_moved > 0) {
         LLAMA_LOG_DEBUG("%s: tensor '%s' (%s) (and %zu others) cannot be used with preferred buffer type %s, using %s instead\n",

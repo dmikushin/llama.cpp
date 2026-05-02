@@ -413,7 +413,14 @@ llm_build_deepseek4::llm_build_deepseek4(const llama_model & model, const llm_gr
             inp_tokens = ggml_view_1d(ctx0, inp_tokens, 1, 0);
         }
     }
-    GGML_UNUSED(inp_tokens);
+    // Hash-MoE path (build_moe_v4 below) does ggml_get_rows(layer.ffn_gate_tid2eid, inp_tokens)
+    // unconditionally when ffn_gate_tid2eid is set. In sched_reserve / imatrix-load
+    // paths inp_tokens may be null — without this fallback the get_rows aborts before
+    // we ever reach a real decode. The synthetic indices have undefined values but
+    // shape-correct bookkeeping, which is all that matters for graph reservation.
+    if (!inp_tokens) {
+        inp_tokens = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, 1);
+    }
 
     auto build_moe_v4 = [&](ggml_tensor * cur_ffn, const llama_layer & layer, int il) -> ggml_tensor * {
         ggml_tensor * scores = build_lora_mm(layer.ffn_gate_inp, cur_ffn);
