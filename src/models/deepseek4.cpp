@@ -519,7 +519,13 @@ llm_build_deepseek4::llm_build_deepseek4(const llama_model & model, const llm_gr
             comp_score = ggml_cont(ctx0, ggml_cast(ctx0, comp_score, GGML_TYPE_F32));
 
             ggml_tensor * ape_row = matrix_block(layer.attn_compress_ape, 0, start_pos % comp_ratio, comp_dim, 1);
-            comp_score = ggml_cont(ctx0, ggml_add(ctx0, comp_score, cont_if_needed(ape_row)));
+            // attn_compress_ape is stored F16 but comp_score is F32. CUDA op_add
+            // dispatcher picks the F32+F32 kernel and aborts on the F16-stride
+            // src1 (binbcast.cu:255). Cast to F32 to keep both operands in the
+            // same dtype family. ggml_cont on the F32 result keeps the post-add
+            // tensor contiguous for the chained ggml_set_rows downstream.
+            ape_row = ggml_cont(ctx0, ggml_cast(ctx0, ape_row, GGML_TYPE_F32));
+            comp_score = ggml_cont(ctx0, ggml_add(ctx0, comp_score, ape_row));
             cb(comp_score, "attn_comp_score", il);
 
             ggml_tensor * comp_slot_idx = nullptr;
@@ -635,7 +641,10 @@ llm_build_deepseek4::llm_build_deepseek4(const llama_model & model, const llm_gr
             indexer_comp_score = ggml_cont(ctx0, ggml_cast(ctx0, indexer_comp_score, GGML_TYPE_F32));
 
             ggml_tensor * indexer_ape_row = matrix_block(layer.indexer_compress_ape, 0, start_pos % comp_ratio, indexer_comp_dim, 1);
-            indexer_comp_score = ggml_cont(ctx0, ggml_add(ctx0, indexer_comp_score, cont_if_needed(indexer_ape_row)));
+            // Cast F16 ape row to F32 — see explanation on the attn compressor
+            // path above; same dtype-mismatch / CUDA op_add abort applies.
+            indexer_ape_row = ggml_cont(ctx0, ggml_cast(ctx0, indexer_ape_row, GGML_TYPE_F32));
+            indexer_comp_score = ggml_cont(ctx0, ggml_add(ctx0, indexer_comp_score, indexer_ape_row));
             cb(indexer_comp_score, "indexer_comp_score", il);
 
             updated_indexer_comp_kv_state = ggml_set_rows(ctx0, state.indexer_comp_kv_state, indexer_comp_kv, deepseek4_inputs->comp_slot_idx_r4);
