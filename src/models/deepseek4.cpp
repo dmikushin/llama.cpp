@@ -239,7 +239,7 @@ llm_build_deepseek4::llm_build_deepseek4(const llama_model & model, const llm_gr
 
     auto affine = [&](ggml_tensor * tensor, ggml_tensor * scale, ggml_tensor * bias) -> ggml_tensor * {
         ggml_tensor * out = ggml_mul(ctx0, tensor, scale);
-        return ggml_add(ctx0, out, bias);
+        return ggml_add(ctx0, out, cont_if_needed(bias));
     };
 
     auto weighted_sum_hc = [&](ggml_tensor * x_hc, ggml_tensor * weights) -> ggml_tensor * {
@@ -519,7 +519,7 @@ llm_build_deepseek4::llm_build_deepseek4(const llama_model & model, const llm_gr
             comp_score = ggml_cont(ctx0, ggml_cast(ctx0, comp_score, GGML_TYPE_F32));
 
             ggml_tensor * ape_row = matrix_block(layer.attn_compress_ape, 0, start_pos % comp_ratio, comp_dim, 1);
-            comp_score = ggml_cont(ctx0, ggml_add(ctx0, comp_score, ape_row));
+            comp_score = ggml_cont(ctx0, ggml_add(ctx0, comp_score, cont_if_needed(ape_row)));
             cb(comp_score, "attn_comp_score", il);
 
             ggml_tensor * comp_slot_idx = nullptr;
@@ -635,7 +635,7 @@ llm_build_deepseek4::llm_build_deepseek4(const llama_model & model, const llm_gr
             indexer_comp_score = ggml_cont(ctx0, ggml_cast(ctx0, indexer_comp_score, GGML_TYPE_F32));
 
             ggml_tensor * indexer_ape_row = matrix_block(layer.indexer_compress_ape, 0, start_pos % comp_ratio, indexer_comp_dim, 1);
-            indexer_comp_score = ggml_cont(ctx0, ggml_add(ctx0, indexer_comp_score, indexer_ape_row));
+            indexer_comp_score = ggml_cont(ctx0, ggml_add(ctx0, indexer_comp_score, cont_if_needed(indexer_ape_row)));
             cb(indexer_comp_score, "indexer_comp_score", il);
 
             updated_indexer_comp_kv_state = ggml_set_rows(ctx0, state.indexer_comp_kv_state, indexer_comp_kv, deepseek4_inputs->comp_slot_idx_r4);
