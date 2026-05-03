@@ -80,7 +80,7 @@ int main(int argc, char ** argv) {
     // Hparams sized for fast CPU-only execution.
     const uint32_t n_ctx           = 128;
     const uint32_t n_embd          = 256;
-    const uint32_t n_head          = 2;
+    const uint32_t n_head          = 4;
     const uint32_t n_ff            = 384;
     const uint32_t n_layer         = 2;
     const uint32_t n_expert        = 4;
@@ -112,7 +112,13 @@ int main(int argc, char ** argv) {
     ms.add_kv(LLM_KV_ATTENTION_HEAD_COUNT,        n_head);
     ms.add_kv(LLM_KV_ATTENTION_HEAD_COUNT_KV,     n_head);
     ms.add_kv(LLM_KV_ATTENTION_MAX_ALIBI_BIAS,    8.0f);
-    ms.add_kv(LLM_KV_ATTENTION_KEY_LENGTH,        uint32_t(576));
+    // Use key/value lengths of 512 so the synthetic fixture hits the same
+    // CUDA Flash Attention case as real V4-Flash (case 512 in
+    // ggml_cuda_get_best_fattn_kernel). The original fixture used 576/512
+    // which falls into the case 576 branch — that branch additionally
+    // requires V->ne[0] != 512, but V4's MLA-style KV uses head_dim_k as
+    // both K and V dim, so the fixture would never satisfy V=512 with K=576.
+    ms.add_kv(LLM_KV_ATTENTION_KEY_LENGTH,        uint32_t(512));
     ms.add_kv(LLM_KV_ATTENTION_VALUE_LENGTH,     uint32_t(512));
     ms.add_kv(LLM_KV_ROPE_DIMENSION_COUNT,        uint32_t(64));
     ms.add_kv(LLM_KV_ATTENTION_KEY_LENGTH_MLA,    uint32_t(192));

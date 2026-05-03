@@ -38,6 +38,16 @@ class llm_build_deepseek4_inputs : public llm_graph_input_i {
 public:
     explicit llm_build_deepseek4_inputs(uint32_t n_swa) : n_swa(n_swa) {}
 
+    // Per-layer FA mask: holds (mask_tensor_f32, n_kv_valid). The mask shape is
+    // [n_kv_padded, work_tokens=1, 1, 1]; entries < n_kv_valid are 0.0,
+    // entries >= n_kv_valid are -INFINITY. The graph wires a F16 cast on top
+    // of this F32 input before handing it to ggml_flash_attn_ext.
+    struct fa_mask_entry {
+        ggml_tensor * mask = nullptr;
+        int64_t       n_kv_valid = 0;
+    };
+    std::vector<fa_mask_entry> fa_masks;
+
     void set_input(const llama_ubatch * ubatch) override {
         GGML_ASSERT(ubatch->n_tokens >= 1);
         const int32_t pos = ubatch->pos ? ubatch->pos[0] : 0;
@@ -89,6 +99,27 @@ public:
                 deepseek4_fill_hadamard(indexer_hadamard_data, n);
             }
             ggml_backend_tensor_set(indexer_hadamard, indexer_hadamard_data.data(), 0, ggml_nbytes(indexer_hadamard));
+        }
+
+        // Populate per-layer FA masks: zero for valid KV slots, -INF for the
+        // zero-padded slots that bring K->ne[1] up to a multiple of
+        // FATTN_KQ_STRIDE (256). With V padded by zeros and a -INF mask, the
+        // padded slots contribute exactly nothing to softmax(QK^T)V — IEEE
+        // exp(-INF)=0 — so this is bitwise equivalent to running the same
+        // attention without the padded slots.
+        for (auto & entry : fa_masks) {
+            if (!entry.mask || !entry.mask->buffer) {
+                continue;
+            }
+            const int64_t n_kv_padded = entry.mask->ne[0];
+            const int64_t n_rows      = ggml_nelements(entry.mask) / n_kv_padded;
+            std::vector<float> data(n_kv_padded * n_rows, -INFINITY);
+            for (int64_t r = 0; r < n_rows; ++r) {
+                for (int64_t k = 0; k < entry.n_kv_valid; ++k) {
+                    data[r * n_kv_padded + k] = 0.0f;
+                }
+            }
+            ggml_backend_tensor_set(entry.mask, data.data(), 0, ggml_nbytes(entry.mask));
         }
     }
 
@@ -754,12 +785,47 @@ llm_build_deepseek4::llm_build_deepseek4(const llama_model & model, const llm_gr
         const int64_t n_kv_total = n_kv + n_comp_attn;
         ggml_tensor * kv_states = reshape_3d_checked(kv_prefix, head_dim, 1, n_kv_total, "build_attn_v4.kv_states", il);
 
+        // Flash Attention path: the CUDA FA gate (ggml/src/ggml-cuda/fattn.cu
+        // ggml_cuda_get_best_fattn_kernel) requires
+        //   gqa_opt_applies = gqa_ratio>=2 && mask && max_bias==0 && K->ne[1] % FATTN_KQ_STRIDE == 0
+        // and for K head_dim 512/576 there is *no* fallback kernel — without
+        // gqa_opt FA is disabled scheduler-wide. To keep FA enabled we pad
+        // K/V along the sequence dim with zero rows up to the next multiple
+        // of 256, and synthesize a zero/-INF mask covering the padded slots.
+        // The math: softmax([qK^T_valid, qK^T_zero]) * [V_valid; V_zero]
+        // with exp(-INF)=0 contributes 0 from the padded slots and is bit-
+        // equivalent to attention(q, K_valid, V_valid) up to FA's softmax-
+        // fusion rounding.
+        constexpr int64_t kFattnKqStride = 256;
+        ggml_tensor * fa_mask_f16 = nullptr;
+        ggml_tensor * k_for_attn  = kv_states;
+        ggml_tensor * v_for_attn  = kv_states;
+        if (cparams.flash_attn) {
+            const int64_t n_kv_padded = ((n_kv_total + kFattnKqStride - 1) / kFattnKqStride) * kFattnKqStride;
+            if (n_kv_padded > n_kv_total) {
+                ggml_tensor * pad = ggml_new_tensor_3d(ctx0, GGML_TYPE_F32, head_dim, 1, n_kv_padded - n_kv_total);
+                pad = ggml_scale(ctx0, pad, 0.0f); // force zeros (new tensor data is undefined)
+                k_for_attn = ggml_concat(ctx0, kv_states, pad, 2);
+                v_for_attn = k_for_attn;
+            }
+
+            llm_build_deepseek4_inputs::fa_mask_entry entry;
+            entry.mask = ggml_new_tensor_4d(ctx0, GGML_TYPE_F32, n_kv_padded, work_tokens, 1, 1);
+            entry.n_kv_valid = n_kv_total;
+            ggml_set_input(entry.mask);
+            char mname[64];
+            snprintf(mname, sizeof(mname), "deepseek4_fa_mask-%d", il);
+            ggml_set_name(entry.mask, mname);
+            fa_mask_f16 = ggml_cast(ctx0, entry.mask, GGML_TYPE_F16);
+            deepseek4_inputs->fa_masks.push_back(entry);
+        }
+
         ggml_tensor * out = build_attn_mha(
                 q_states,
-                kv_states,
-                kv_states,
+                k_for_attn,
+                v_for_attn,
                 nullptr,
-                nullptr,
+                fa_mask_f16,
                 layer.attn_sinks,
                 nullptr,
                 1.0f / sqrtf(float(head_dim)),
